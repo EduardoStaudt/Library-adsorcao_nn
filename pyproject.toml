@@ -1,24 +1,39 @@
-[project]
-name = "adsorcao-nn"
-version = "0.1.0"
-description = "Biblioteca para inferência do modelo de adsorção"
-readme = "README.md"
-authors = [
-  { name = "EduardoStaudt", email = "programadorstaudt@gmail.com" }
-]
-requires-python = ">=3.10"
-dependencies = [
-  "numpy",
-  "pandas",
-  "joblib",
-  "tensorflow",
-  "scikit-learn==1.7.2",
-  "openpyxl>=3.1.5",
-]
-
 [build-system]
-requires = ["uv_build>=0.10.7,<0.11.0"]
-build-backend = "uv_build"
+requires = ["setuptools>=61.0"]
+build-backend = "setuptools.build_meta"
 
-[tool.uv]
-link-mode = "copy"
+[project]
+name = "nnadsorption"
+version = "0.1.0"
+description = "NNAdsorption is a Python library that uses Artificial Neural Networks (ANNs) to predict adsorption column behavior, including breakthrough curves, temperature profiles, and pressure drop. The project aims to provide fast and accurate predictions, reducing the computational cost of traditional mathematical models and simulations."
+readme = "README.md"
+requires-python = ">=3.11,<3.13"
+authors = [
+  { name = "Eduardo Andrei Staudt" },
+  { name = "Evandro Alves Nakajima" }
+]
+
+dependencies = [
+  "numpy>=1.24",
+  "pandas>=2.0",
+  "tensorflow>=2.15",
+  "joblib>=1.3",
+  "scikit-learn==1.8.0",
+  "matplotlib>=3.7",
+  "openpyxl>=3.1",
+]
+
+[project.optional-dependencies]
+dev = [
+  "pytest>=7.4",
+]
+
+[tool.setuptools]
+packages = ["nnadsorption"]
+
+[tool.setuptools.package-data]
+nnadsorption = [
+  "artifacts/*.keras",
+  "artifacts/*.save",
+  "artifacts/*.json",
+]
