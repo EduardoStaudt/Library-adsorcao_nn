@@ -31,3 +31,6 @@ figs/
 # Logs e bancos locais
 *.log
 *.db
+
+
+.xlsx
