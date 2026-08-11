@@ -1,39 +1,47 @@
 [build-system]
-requires = ["setuptools>=61.0"]
+requires = ["setuptools>=68", "wheel"]
 build-backend = "setuptools.build_meta"
 
 [project]
 name = "nnadsorption"
-version = "0.1.0"
-description = "NNAdsorption is a Python library that uses Artificial Neural Networks (ANNs) to predict adsorption column behavior, including breakthrough curves, temperature profiles, and pressure drop. The project aims to provide fast and accurate predictions, reducing the computational cost of traditional mathematical models and simulations."
+version = "0.2.0"
+description = "Surrogate neural de curvas de ruptura em adsorcao de leito fixo (cascata tempos+forma, mistura binaria nao-isotermica)."
 readme = "README.md"
-requires-python = ">=3.11,<3.13"
+requires-python = ">=3.9"
+license = { text = "MIT" }
 authors = [
-  { name = "Eduardo Andrei Staudt" },
-  { name = "Evandro Alves Nakajima" }
+    { name = "Eduardo Andrei Staudt" },
+    { name = "Evandro Alves Nakajima"}
 ]
-
+keywords = ["adsorption", "breakthrough-curve", "neural-network", "surrogate-model", "fixed-bed", "chemical-engineering"]
+classifiers = [
+    "Programming Language :: Python :: 3",
+    "License :: OSI Approved :: MIT License",
+    "Operating System :: OS Independent",
+    "Intended Audience :: Science/Research",
+    "Topic :: Scientific/Engineering",
+]
 dependencies = [
-  "numpy>=1.24",
-  "pandas>=2.0",
-  "tensorflow>=2.15",
-  "joblib>=1.3",
-  "scikit-learn==1.8.0",
-  "matplotlib>=3.7",
-  "openpyxl>=3.1",
+    "numpy>=1.23",
 ]
 
 [project.optional-dependencies]
-dev = [
-  "pytest>=7.4",
-]
+# Inferencia real precisa do TensorFlow; separado para a lib poder ser
+# importada/instalada sem TF (ex.: so para usar contract/isotherm/features).
+inference = ["tensorflow>=2.15"]
+export = ["pandas>=1.5", "openpyxl>=3.1"]
+plot = ["matplotlib>=3.6"]
+full = ["tensorflow>=2.15", "pandas>=1.5", "openpyxl>=3.1", "matplotlib>=3.6"]
+dev = ["pytest>=7.0"]
 
-[tool.setuptools]
-packages = ["nnadsorption"]
+[project.urls]
+Homepage = "https://github.com/EduardoStaudt/NNAdsorption_Library"
+Repository = "https://github.com/EduardoStaudt/NNAdsorption_Library"
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["nnadsorption*"]
 
 [tool.setuptools.package-data]
-nnadsorption = [
-  "artifacts/*.keras",
-  "artifacts/*.save",
-  "artifacts/*.json",
-]
+# Inclui os artefatos (.keras/.npz) e o README da pasta no wheel, quando presentes.
+"nnadsorption.artifacts" = ["*.keras", "*.npz", "*.md"]

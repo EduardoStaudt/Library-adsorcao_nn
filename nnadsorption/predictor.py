@@ -1,251 +1,185 @@
 # -*- coding: utf-8 -*-
-"""predictor.py — Núcleo de inferência da NNAdsorption_Library.
+"""predictor.py — Núcleo de inferência da cascata V3 (2 redes: tempos + forma).
 
-Carrega o modelo treinado + scalers + metadados e executa predições.
+Carrega os 2 modelos treinados + scalers e executa a predição de ponta a ponta:
 
-PRINCÍPIO CENTRAL: tudo é lido de `model_meta.json`. Nada de inputs/outputs
-hardcoded. Quando o orientador treinar um modelo novo (com mais ou menos
-inputs), basta substituir os arquivos em `artifacts/` — nenhuma linha de
-código aqui precisa mudar.
+    entrada (31 params) ─► enriquece (→47) ─► rede TEMPOS ─► tb, ts, πmax
+                                    │                            │
+                                    └──────► + tempos + πmax ─► rede FORMA
+                                                                 │
+                                                    y0(τ), y1(τ), Tout(τ)  [200]
+                                                                 │
+                                            reconstrói eixo de tempo (tb,ts,TF)
+                                                                 │
+                                                    curva de ruptura em segundos
+
+PRINCÍPIO CENTRAL (herdado da lib mono-gás): TUDO que é dimensão/escala é lido
+dos metadados (xmu/xsd/ymu/ysd, M, flags). Nada de shapes hardcoded. Quando o
+orientador treinar de novo (mais/menos features), basta trocar os artefatos.
+
+ARTEFATOS ESPERADOS em artifacts/ (ver artifacts/README.md):
+  modelo_tempos.keras   +  modelo_tempos_meta.npz
+  modelo_forma.keras    +  modelo_forma_meta.npz
 """
-
 from __future__ import annotations
 
-import json
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, Optional
 
 import numpy as np
 
+from . import contract, features, isotherm, timegrid
 
-# Pasta onde ficam os artefatos do modelo (relativa a este arquivo).
 ARTIFACTS_DIR = Path(__file__).resolve().parent / "artifacts"
 
-# Mapeamento opcional: chaves alternativas vindas do front → chaves do modelo.
-# Ex.: o front pode mandar "rho_b" mas o modelo espera "rho_B".
-DEFAULT_KEY_ALIASES = {
-    "rho_b": "rho_B",
-    "kl": "kL",
-}
-
-
-def _as_float(x: Any) -> float:
-    """Converte qualquer entrada (int, float, str com vírgula) para float."""
-    if isinstance(x, (int, float, np.number)):
-        return float(x)
-    if isinstance(x, str):
-        return float(x.replace(",", ".").strip())
-    raise TypeError(f"Valor inválido para número: {x!r} (tipo={type(x)})")
-
-
-def _trapz(y: np.ndarray, x: np.ndarray) -> float:
-    """Integral por regra do trapézio (compatível com versões do numpy)."""
-    fn = getattr(np, "trapezoid", None) or np.trapz
-    return float(fn(y, x))
+# Nomes-base dos artefatos (sem extensão). Ajustáveis se o orientador nomear
+# diferente — mas o ideal é padronizar nestes nomes ao dropar os arquivos.
+TEMPOS_BASE = "modelo_tempos"
+FORMA_BASE = "modelo_forma"
 
 
 class AdsorptionPredictor:
-    """Carrega o modelo uma vez e faz predições a partir de um dicionário.
+    """Carrega os 2 modelos uma vez e prediz a partir de um dicionário de entrada.
 
-    Uso básico:
+    Uso:
         pred = AdsorptionPredictor()
-        result = pred.predict({"L": 0.3, "u": 0.1, ...})
+        r = pred.predict({"c0_qm_ref": 3.0, "c1_qm_ref": 8.0, ..., "y0": 0.5})
+        # r["t_points"], r["y_forte_points"], r["y_carrier_points"], r["T_out_points"]
     """
 
-    def __init__(self, artifacts_dir: Optional[Path] = None, key_aliases: Optional[Dict[str, str]] = None) -> None:
+    def __init__(self, artifacts_dir: Optional[Path] = None,
+                 validate_inputs: bool = True) -> None:
         self.artifacts_dir = Path(artifacts_dir) if artifacts_dir else ARTIFACTS_DIR
-        self.key_aliases = DEFAULT_KEY_ALIASES if key_aliases is None else key_aliases
+        self.validate_inputs = validate_inputs
+        self._loaded = False
+        self.m_tempos = None
+        self.m_forma = None
+        self.meta_tempos: Dict[str, Any] = {}
+        self.meta_forma: Dict[str, Any] = {}
 
-        # Caminhos dos artefatos.
-        self.meta_path = self.artifacts_dir / "model_meta.json"
-        self.model_path = self.artifacts_dir / "best_model.keras"
-        self.scaler_in_path = self.artifacts_dir / "scaler_input.save"
-        self.scaler_out_path = self.artifacts_dir / "scaler_output.save"
+    # ---- carga preguiçosa dos artefatos (só quando for prever) ----
+    def _ensure_loaded(self) -> None:
+        if self._loaded:
+            return
+        from tensorflow import keras  # import tardio: lib carrega sem TF instalado
 
-        self._check_files_exist()
+        def load(base):
+            kpath = self.artifacts_dir / (base + ".keras")
+            mpath = self.artifacts_dir / (base + "_meta.npz")
+            if not kpath.exists() or not mpath.exists():
+                raise FileNotFoundError(
+                    "Artefato ausente: %s(.keras/_meta.npz). "
+                    "Copie os modelos V3 do orientador para %s "
+                    "(ver artifacts/README.md)." % (base, self.artifacts_dir)
+                )
+            model = keras.models.load_model(str(kpath), compile=False)
+            meta = {k: v for k, v in np.load(str(mpath)).items()}
+            return model, meta
 
-        # Lê os metadados ANTES de carregar libs pesadas.
-        with open(self.meta_path, "r", encoding="utf-8") as f:
-            self.meta: Dict[str, Any] = json.load(f)
+        self.m_tempos, self.meta_tempos = load(TEMPOS_BASE)
+        self.m_forma, self.meta_forma = load(FORMA_BASE)
+        self._loaded = True
 
-        # Extrai contrato do modelo a partir do meta (a fonte da verdade).
-        self.input_cols: List[str] = self.meta["param_cols"]
-        self.final_cols: List[str] = self.meta["final_cols"]
-        self.output_cols: List[str] = self.meta["output_cols"]
-        self.block_size: int = int(self.meta["block_size"])
-        self.x_dim: int = int(self.meta["x_dim"])
-        self.y_dim: int = int(self.meta["y_dim"])
+    # ---- helpers de normalização (lê escalas do meta) ----
+    @staticmethod
+    def _apply_log(x_row: np.ndarray, log_idx) -> np.ndarray:
+        out = x_row.copy()
+        if log_idx is not None:
+            idx = np.asarray(log_idx, int)
+            out[idx] = np.log(np.maximum(out[idx], 1e-30))
+        return out
 
-        # Imports pesados só agora (deixa o erro de arquivo aparecer antes).
-        import tensorflow as tf  # noqa: WPS433 (import local proposital)
-        import joblib            # noqa: WPS433
+    @staticmethod
+    def _zscore(a: np.ndarray, meta: Dict[str, Any]) -> np.ndarray:
+        return (a - meta["xmu"]) / meta["xsd"]
 
-        self.model = tf.keras.models.load_model(str(self.model_path), compile=False)
-        self.scaler_in = joblib.load(self.scaler_in_path)
-        self.scaler_out = joblib.load(self.scaler_out_path)
+    @staticmethod
+    def _unzscore(a: np.ndarray, meta: Dict[str, Any]) -> np.ndarray:
+        return a * meta["ysd"] + meta["ymu"]
 
-    # ------------------------------------------------------------------ #
-    # Verificações de existência dos arquivos
-    # ------------------------------------------------------------------ #
-    def _check_files_exist(self) -> None:
-        faltando = [
-            p.name for p in (
-                self.meta_path, self.model_path,
-                self.scaler_in_path, self.scaler_out_path,
-            ) if not p.exists()
-        ]
-        if faltando:
-            raise FileNotFoundError(
-                "Artefatos faltando em "
-                f"'{self.artifacts_dir}': {', '.join(faltando)}.\n"
-                "Coloque os arquivos gerados pelo treino nessa pasta."
-            )
+    # ---- API principal ----
+    def predict(self, params: Dict[str, Any]) -> Dict[str, Any]:
+        self._ensure_loaded()
 
-    # ------------------------------------------------------------------ #
-    # Preparação dos inputs
-    # ------------------------------------------------------------------ #
-    def _normalize_payload(self, payload: Dict[str, Any]) -> Dict[str, Any]:
-        """Aceita {"inputs": {...}} ou {...} direto, e aplica os aliases."""
-        if "inputs" in payload and isinstance(payload["inputs"], dict):
-            payload = payload["inputs"]
+        # 1) vetor cru X(31) + validação de faixa
+        x = contract.build_x_vector(params)                     # [31]
+        warnings_list = contract.validate(x) if self.validate_inputs else []
 
-        normalized: Dict[str, Any] = dict(payload)
-        for alias, real_key in self.key_aliases.items():
-            if real_key not in normalized and alias in normalized:
-                normalized[real_key] = normalized[alias]
-        return normalized
+        # dicionário nomeado (para a física do tst)
+        x_named = dict(zip(contract.x_column_names(), x.tolist()))
 
-    def _build_X(self, payload: Dict[str, Any]) -> np.ndarray:
-        """Monta a matriz (1, x_dim) na ordem exata que o modelo espera."""
-        payload = self._normalize_payload(payload)
+        # 2) tempo estequiométrico (âncora) — física, não aprendida
+        tst_i, TF = isotherm.stoichiometric_times(x_named)
+        tst = TF / isotherm.TF_FACTOR
 
-        missing = [k for k in self.input_cols if k not in payload]
-        if missing:
-            raise KeyError("Faltando inputs: " + ", ".join(missing))
+        # 3) enriquecimento (31 → 31 + n_features); log nas colunas cruas certas
+        log_idx = self.meta_tempos.get("log_x_idx", contract.LOG_X_IDX)
+        x_log = self._apply_log(x, log_idx)
+        Xe = features.enrich(x_log[None, :], logar=True)[0]     # [n_enriq]
 
-        values = [_as_float(payload[k]) for k in self.input_cols]
-        X = np.array(values, dtype=float).reshape(1, -1)
-
-        if X.shape[1] != self.x_dim:
+        # confere dimensão contra o modelo (metadata-driven)
+        n_in_tempos = int(self.meta_tempos["xmu"].shape[0])
+        if Xe.shape[0] != n_in_tempos:
             raise ValueError(
-                f"Esperado {self.x_dim} inputs, recebido {X.shape[1]}."
+                "Dimensão do vetor enriquecido (%d) != entrada do modelo de "
+                "tempos (%d). O módulo features.py precisa casar com o treino "
+                "V3 do orientador." % (Xe.shape[0], n_in_tempos)
             )
-        return X
 
-    # ------------------------------------------------------------------ #
-    # Separação do vetor de saída em blocos
-    # ------------------------------------------------------------------ #
-    def _split_output(self, y: np.ndarray) -> Dict[str, np.ndarray]:
-        """Divide o vetor de saída em finais + perfis, guiado pelo meta.
+        # 4) rede TEMPOS → [log(tb/tst), log(ts/tst), πmax]
+        z = self._zscore(Xe[None, :], self.meta_tempos)
+        yt = self._unzscore(self.m_tempos.predict(z, verbose=0), self.meta_tempos)[0]
+        tb = float(np.exp(yt[0]) * tst)
+        ts = float(np.exp(yt[1]) * tst)
+        pi_max = float(yt[2])
 
-        Estrutura: [finais (n)] + [perfil_1 (block)] + [perfil_2] + ...
-        Os nomes dos perfis são deduzidos das colunas de output (prefixos
-        antes do índice numérico: C_z, q_z, T_z, ...).
-        """
-        y = y.reshape(-1)
-        n_finals = len(self.final_cols)
-
-        blocks: Dict[str, np.ndarray] = {}
-        # Finais
-        for i, name in enumerate(self.final_cols):
-            blocks[name] = y[i:i + 1]
-
-        # Perfis: lê nomes únicos dos profile_cols (ex.: C_z, q_z, T_z)
-        profile_cols = self.meta.get("profile_cols", [])
-        prefixes: List[str] = []
-        for col in profile_cols:
-            # remove sufixo numérico: "C_z0" -> "C_z"
-            pref = col.rstrip("0123456789")
-            if pref not in prefixes:
-                prefixes.append(pref)
-
-        cursor = n_finals
-        for pref in prefixes:
-            blocks[pref] = y[cursor:cursor + self.block_size]
-            cursor += self.block_size
-
-        return blocks
-
-    # ------------------------------------------------------------------ #
-    # Predição principal
-    # ------------------------------------------------------------------ #
-    def predict(self, payload: Dict[str, Any]) -> Dict[str, Any]:
-        """Recebe dict de inputs, devolve dict pronto para JSON."""
-        X = self._build_X(payload)
-        norm = self._normalize_payload(payload)
-
-        # Valores físicos usados em pós-processamento.
-        L = _as_float(norm["L"])
-        t_end = _as_float(norm.get("t_end", 0.0))
-        D_col = _as_float(norm.get("D_col", 0.0))
-        rho_B = _as_float(norm.get("rho_B", 0.0))
-
-        # Pipeline: normaliza → modelo → desnormaliza.
-        Xn = self.scaler_in.transform(X)
-        y_norm = self.model.predict(Xn, verbose=0)
-        y = self.scaler_out.inverse_transform(y_norm).reshape(-1)
-
-        if y.shape[0] != self.y_dim:
+        # 5) monta entrada da rede FORMA = enriquecido + 3 tempos(log-ratios) + πmax
+        ft = np.array([
+            np.log(max(tb / tst, 1e-6)),
+            np.log(max(ts / tst, 1e-6)),
+            np.log(max(TF / tst, 1e-6)),
+        ])
+        Xf = np.concatenate([Xe, ft, [pi_max]])
+        n_in_forma = int(self.meta_forma["xmu"].shape[0])
+        if Xf.shape[0] != n_in_forma:
             raise ValueError(
-                f"Modelo retornou {y.shape[0]} saídas, esperado {self.y_dim}."
+                "Entrada da rede de forma (%d) != esperado (%d). Verificar "
+                "ordem tempos+πmax vs. treino V3." % (Xf.shape[0], n_in_forma)
             )
 
-        blocks = self._split_output(y)
+        # 6) rede FORMA → 200 = carrier[M] + Tout[M]
+        zf = self._zscore(Xf[None, :], self.meta_forma)
+        yp = self._unzscore(self.m_forma.predict(zf, verbose=0), self.meta_forma)[0]
+        M = int(self.meta_forma.get("M", len(yp) // 2))
+        carrier = np.clip(yp[:M], 0.0, 1.0)     # y0(τ) normalizado
+        Tout = yp[M:2 * M]
+        forte = 1.0 - carrier                    # conservação de massa embutida
 
-        Cz = blocks.get("C_z", np.array([]))
-        qz = blocks.get("q_z", np.array([]))
-        Tz = blocks.get("T_z", np.array([]))
-
-        # Eixos espacial e temporal.
-        z_points = np.linspace(0.0, L, self.block_size)
-        t_points = np.linspace(0.0, t_end, self.block_size)
-
-        # Quantidade total adsorvida = A * rho_B * integral(q dz).
-        A = np.pi * (D_col ** 2) / 4.0
-        Qtot_final = A * rho_B * _trapz(qz, z_points) if qz.size else 0.0
-
-        # Curva de saída aproximada (breakthrough simplificado).
-        C_out_final = float(blocks["C_out_final"][0])
-        C_out_points = np.linspace(0.0, C_out_final, self.block_size)
+        # 7) reconstrói eixo de tempo real [s]  (SLOT: grade τ — ver timegrid.py)
+        t_points = timegrid.build_time_axis(M, tb, ts, TF)
 
         result: Dict[str, Any] = {
-            # escalares finais
-            "C_out_final": C_out_final,
-            "q_out_final": float(blocks["q_out_final"][0]),
-            "T_out_final": float(blocks["T_out_final"][0]),
-            "N_ads_final": float(blocks["N_ads_final"][0]),
-            "Qtot_final": float(Qtot_final),
-            # eixos
-            "z_points": z_points.tolist(),
+            # escalares
+            "tbreak": tb, "tsat": ts, "TF": TF, "tst": tst, "pi_max": pi_max,
+            "tst_por_componente": tst_i.tolist(),
+            # curvas (comprimento M)
             "t_points": t_points.tolist(),
-            # perfis espaciais
-            "C_z_points": Cz.tolist(),
-            "q_z_points": qz.tolist(),
-            "T_z_points": Tz.tolist(),
-            # curva de saída
-            "C_out_points": C_out_points.tolist(),
+            "y_carrier_points": carrier.tolist(),
+            "y_forte_points": forte.tolist(),
+            "T_out_points": Tout.tolist(),
+            # meta útil
+            "M": M,
+            "avisos_faixa": warnings_list,
         }
         return result
 
-    # ------------------------------------------------------------------ #
-    # Atalhos de exportação (delegam para exporters.py)
-    # ------------------------------------------------------------------ #
-    def predict_to_csv(self, payload: Dict[str, Any], path: str) -> str:
-        from .exporters import to_csv
-        return to_csv(self.predict(payload), path)
 
-    def predict_to_xlsx(self, payload: Dict[str, Any], path: str) -> str:
-        from .exporters import to_xlsx
-        return to_xlsx(self.predict(payload), path)
+_singleton: Optional[AdsorptionPredictor] = None
 
 
-# Singleton opcional: carrega o modelo uma vez só por processo.
-_PREDICTOR: Optional[AdsorptionPredictor] = None
-
-
-def get_predictor() -> AdsorptionPredictor:
-    """Retorna uma instância única do predictor (lazy singleton)."""
-    global _PREDICTOR
-    if _PREDICTOR is None:
-        _PREDICTOR = AdsorptionPredictor()
-    return _PREDICTOR
+def get_predictor(artifacts_dir: Optional[Path] = None) -> AdsorptionPredictor:
+    """Retorna um predictor único (carrega os modelos uma vez só)."""
+    global _singleton
+    if _singleton is None:
+        _singleton = AdsorptionPredictor(artifacts_dir=artifacts_dir)
+    return _singleton

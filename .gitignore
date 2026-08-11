@@ -1,28 +1,24 @@
-# Ambientes virtuais (NUNCA vai pro git)
+# python
 .venv/
 venv/
 env/
-
-# Arquivos gerados pelo pip install -e
-*.egg-info/
-build/
-dist/
-
-# Cache do Python
+.pytest_cache/
 __pycache__/
 *.pyc
 *.pyo
 *.pyd
 
-# Cache do pytest
-.pytest_cache/
+# pip
+*.egg-info/
+build/
+dist/
 
-# Saídas geradas pelos exemplos/testes
+# saidas
 figs/
 *.csv
 *.xlsx
 
-# Editores
+# ide
 .vscode/
 .idea/
 *.swp
@@ -32,5 +28,6 @@ figs/
 *.log
 *.db
 
-
-.xlsx
+#testes
+.claude
+/tests
