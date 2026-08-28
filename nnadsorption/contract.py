@@ -127,19 +127,49 @@ def build_x_vector(params: Dict[str, Any]) -> np.ndarray:
     return np.asarray(out, dtype=np.float64)
 
 
-def validate(x: np.ndarray) -> List[str]:
-    """Confere cada coluna contra X_RANGES. Retorna lista de avisos (vazia = ok)."""
+def build_x_matrix(params_list) -> np.ndarray:
+    """Empilha N dicionarios de entrada numa matriz X [N, 31].
+
+    E a porta de entrada do modo lote: uma unica matriz alimenta uma unica
+    chamada de rede. O indice da linha entra na mensagem de erro porque num
+    lote de mil linhas saber "falta 'vs'" sem saber ONDE nao ajuda ninguem.
+    """
+    if len(params_list) == 0:
+        raise ValueError("lote vazio: e preciso pelo menos um experimento")
+    linhas = []
+    for i, params in enumerate(params_list):
+        try:
+            linhas.append(build_x_vector(params))
+        except (KeyError, TypeError, ValueError) as e:
+            raise type(e)("linha %d: %s" % (i, e)) from e
+    return np.stack(linhas, axis=0)
+
+
+def validate_batch(X: np.ndarray) -> List[List[str]]:
+    """Confere X [N, 31] contra X_RANGES. Retorna uma lista de avisos por linha.
+
+    Fora da faixa nao e erro: o pesquisador pode querer explorar alem do
+    dominio de treino. So marca.
+    """
+    X = np.atleast_2d(np.asarray(X, dtype=np.float64))
     names = x_column_names()
-    warns: List[str] = []
+    warns: List[List[str]] = [[] for _ in range(X.shape[0])]
     for i, name in enumerate(names):
         key = _range_key(name)
         if key not in X_RANGES:
             continue
         lo, hi = X_RANGES[key]
-        v = float(x[i])
-        if v < lo or v > hi:
-            warns.append("%s = %.4g fora da faixa [%.4g, %.4g]" % (name, v, lo, hi))
+        coluna = X[:, i]
+        for linha in np.nonzero((coluna < lo) | (coluna > hi))[0]:
+            warns[int(linha)].append(
+                "%s = %.4g fora da faixa [%.4g, %.4g]" % (name, coluna[linha], lo, hi)
+            )
     return warns
+
+
+def validate(x: np.ndarray) -> List[str]:
+    """Confere cada coluna contra X_RANGES. Retorna lista de avisos (vazia = ok)."""
+    return validate_batch(np.asarray(x, dtype=np.float64)[None, :])[0]
 
 
 def _as_float(v: Any) -> float:

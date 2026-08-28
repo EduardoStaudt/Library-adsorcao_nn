@@ -31,6 +31,8 @@ from typing import Tuple
 
 import numpy as np
 
+from . import contract
+
 R = 8.314           # J/mol·K
 ATM = 101325.0      # Pa
 TREF = 298.0        # K
@@ -71,6 +73,65 @@ def qstar(c, T, k1, k2, k3, k4, k5, k6) -> np.ndarray:
     return qm * term / den
 
 
+# Índice de cada coluna crua pelo nome, para ler a matriz X [N,31] sem contar
+# posições na mão. A ordem é a do contrato — mudou lá, muda aqui junto.
+_COL = {nome: i for i, nome in enumerate(contract.x_column_names())}
+
+
+def qstar_batch(c, T, k1, k2, k3, k4, k5, k6) -> np.ndarray:
+    """Mesma LRC de `qstar`, com N linhas de uma vez.
+
+    c : concentrações [N, n_comp]; T : temperaturas [N]; k1..k6 : [N, n_comp].
+    Retorna q* [N, n_comp].
+    """
+    c = np.asarray(c, float)
+    T = np.asarray(T, float)[:, None]              # [N,1] para transmitir nas colunas
+    qm = np.maximum(k1 + k2 * T, 1e-6)
+    B = k3 * np.exp(k4 / T)
+    nn = np.clip(k5 + k6 / T, 0.3, 3.0)
+    p = np.maximum(c * R * T / ATM, 0.0)           # pressão parcial [atm]
+    term = B * np.power(np.maximum(p, 1e-12), nn)
+    den = 1.0 + term.sum(axis=1, keepdims=True)
+    return qm * term / den
+
+
+def stoichiometric_times_batch(X) -> Tuple[np.ndarray, np.ndarray]:
+    """Versão em lote: X [N, 31] → (tst_i [N, n_comp], TF [N]).
+
+    Toda a física do tst sai daqui — a versão de uma linha só chama esta com
+    N = 1, para não existirem duas contas do mesmo número.
+    """
+    X = np.atleast_2d(np.asarray(X, float))
+    n = contract.NMAX
+
+    def col(nome):
+        return X[:, _COL[nome]]
+
+    def por_componente(p):
+        return np.stack([col("c%d_%s" % (c, p)) for c in range(n)], axis=1)
+
+    qm_ref = por_componente("qm_ref")
+    k2 = por_componente("k2")
+    B_ref = por_componente("B_ref")
+    k4 = por_componente("k4")
+    n_ref = por_componente("n_ref")
+    k6 = por_componente("k6")
+    k1, k3, k5 = coefs_from_ref(qm_ref, k2, B_ref, k4, n_ref, k6)
+
+    eb = col("eb"); rho_b = col("rho_b")
+    vs = col("vs"); L = col("L"); Tin = col("Tin"); P = col("P")
+    y0 = col("y0")
+    y = np.stack([y0, 1.0 - y0], axis=1)           # [N,2]
+
+    c_tot = P / (R * Tin)                          # mol/m³
+    cfeed = y * c_tot[:, None]                     # mol/m³ por componente
+
+    qf = qstar_batch(cfeed, Tin, k1, k2, k3, k4, k5, k6)     # mol/kg no feed
+    tst_i = (L / vs)[:, None] * (eb[:, None] + rho_b[:, None] * qf / np.maximum(cfeed, 1e-9))
+    TF = np.minimum(TF_FACTOR * tst_i.max(axis=1), TF_CAP)
+    return tst_i, TF
+
+
 def stoichiometric_times(x_named: dict) -> Tuple[np.ndarray, float]:
     """Calcula tst_i por componente e TF a partir do dicionário de entrada cru.
 
@@ -79,27 +140,6 @@ def stoichiometric_times(x_named: dict) -> Tuple[np.ndarray, float]:
 
     Retorna (tst_i [n_comp], TF [s]).
     """
-    n = 2
-    # coleta coeficientes por componente
-    qm_ref = np.array([x_named["c%d_qm_ref" % c] for c in range(n)])
-    k2 = np.array([x_named["c%d_k2" % c] for c in range(n)])
-    B_ref = np.array([x_named["c%d_B_ref" % c] for c in range(n)])
-    k4 = np.array([x_named["c%d_k4" % c] for c in range(n)])
-    n_ref = np.array([x_named["c%d_n_ref" % c] for c in range(n)])
-    k6 = np.array([x_named["c%d_k6" % c] for c in range(n)])
-    k1, k3, k5 = coefs_from_ref(qm_ref, k2, B_ref, k4, n_ref, k6)
-
-    eb = x_named["eb"]; rho_b = x_named["rho_b"]
-    vs = x_named["vs"]; L = x_named["L"]; Tin = x_named["Tin"]; P = x_named["P"]
-    y0 = x_named["y0"]
-    y = np.array([y0, 1.0 - y0])
-
-    c_tot = P / (R * Tin)          # mol/m³
-    cfeed = y * c_tot              # mol/m³ por componente
-
-    qf = qstar(cfeed, Tin, k1, k2, k3, k4, k5, k6)     # mol/kg no feed
-    tst_i = (L / vs) * (eb + rho_b * qf / np.maximum(cfeed, 1e-9))
-    TF = TF_FACTOR * float(tst_i.max())
-    if TF > TF_CAP:
-        TF = TF_CAP
-    return tst_i, TF
+    x = contract.build_x_vector(x_named)
+    tst_i, TF = stoichiometric_times_batch(x[None, :])
+    return tst_i[0], float(TF[0])

@@ -13,6 +13,10 @@ Carrega os 2 modelos treinados + scalers e executa a predição de ponta a ponta
                                                                  │
                                                     curva de ruptura em segundos
 
+A cascata inteira é vetorizada: `predict_batch` recebe N entradas e faz UMA
+chamada de cada rede (é onde o surrogate ganha do solver — mil curvas custam
+quase o mesmo que uma). `predict` é o caso N = 1 dessa mesma cascata.
+
 PRINCÍPIO CENTRAL (herdado da lib mono-gás): TUDO que é dimensão/escala é lido
 dos metadados (xmu/xsd/ymu/ysd, M, flags). Nada de shapes hardcoded. Quando o
 orientador treinar de novo (mais/menos features), basta trocar os artefatos.
@@ -24,7 +28,7 @@ ARTEFATOS ESPERADOS em artifacts/ (ver artifacts/README.md):
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Any, Dict, Optional
+from typing import Any, Dict, List, Optional, Sequence
 
 import numpy as np
 
@@ -45,6 +49,9 @@ class AdsorptionPredictor:
         pred = AdsorptionPredictor()
         r = pred.predict({"c0_qm_ref": 3.0, "c1_qm_ref": 8.0, ..., "y0": 0.5})
         # r["t_points"], r["y_forte_points"], r["y_carrier_points"], r["T_out_points"]
+
+    Em lote (N entradas, uma chamada de rede):
+        rs = pred.predict_batch([params_1, params_2, ...])
     """
 
     def __init__(self, artifacts_dir: Optional[Path] = None,
@@ -82,11 +89,15 @@ class AdsorptionPredictor:
 
     # ---- helpers de normalização (lê escalas do meta) ----
     @staticmethod
-    def _apply_log(x_row: np.ndarray, log_idx) -> np.ndarray:
-        out = x_row.copy()
+    def _apply_log(x: np.ndarray, log_idx) -> np.ndarray:
+        """Aplica log nas colunas amostradas em escala log. Aceita [31] ou [N,31]."""
+        out = x.copy()
         if log_idx is not None:
             idx = np.asarray(log_idx, int)
-            out[idx] = np.log(np.maximum(out[idx], 1e-30))
+            if out.ndim == 1:
+                out[idx] = np.log(np.maximum(out[idx], 1e-30))
+            else:
+                out[:, idx] = np.log(np.maximum(out[:, idx], 1e-30))
         return out
 
     @staticmethod
@@ -99,79 +110,100 @@ class AdsorptionPredictor:
 
     # ---- API principal ----
     def predict(self, params: Dict[str, Any]) -> Dict[str, Any]:
+        """Prediz uma entrada. É o lote de tamanho 1 — a cascata é a mesma."""
+        return self.predict_batch([params])[0]
+
+    def predict_batch(self, params_list: Sequence[Dict[str, Any]],
+                      batch_size: Optional[int] = None) -> List[Dict[str, Any]]:
+        """Prediz N entradas com UMA chamada de cada rede.
+
+        É aqui que o surrogate ganha do solver: a rede é vetorizada, então
+        N linhas num `.predict()` custam quase o mesmo que uma. Rodar em laço
+        jogaria fora exatamente essa vantagem.
+
+        params_list : lista de dicionários no formato do contrato (31 chaves).
+        Retorna uma lista de dicionários, um por linha, na ordem de entrada.
+        """
         self._ensure_loaded()
 
-        # 1) vetor cru X(31) + validação de faixa
-        x = contract.build_x_vector(params)                     # [31]
-        warnings_list = contract.validate(x) if self.validate_inputs else []
-
-        # dicionário nomeado (para a física do tst)
-        x_named = dict(zip(contract.x_column_names(), x.tolist()))
+        # 1) matriz crua X [N,31] + validação de faixa (avisa, não bloqueia)
+        X = contract.build_x_matrix(list(params_list))
+        n = X.shape[0]
+        avisos = contract.validate_batch(X) if self.validate_inputs else [[] for _ in range(n)]
 
         # 2) tempo estequiométrico (âncora) — física, não aprendida
-        tst_i, TF = isotherm.stoichiometric_times(x_named)
-        tst = TF / isotherm.TF_FACTOR
+        tst_i, TF = isotherm.stoichiometric_times_batch(X)       # [N,2], [N]
+        tst = TF / isotherm.TF_FACTOR                            # [N]
 
         # 3) enriquecimento (31 → 31 + n_features); log nas colunas cruas certas
         log_idx = self.meta_tempos.get("log_x_idx", contract.LOG_X_IDX)
-        x_log = self._apply_log(x, log_idx)
-        Xe = features.enrich(x_log[None, :], logar=True)[0]     # [n_enriq]
+        Xe = features.enrich(self._apply_log(X, log_idx), logar=True)   # [N, n_enriq]
 
         # confere dimensão contra o modelo (metadata-driven)
         n_in_tempos = int(self.meta_tempos["xmu"].shape[0])
-        if Xe.shape[0] != n_in_tempos:
+        if Xe.shape[1] != n_in_tempos:
             raise ValueError(
                 "Dimensão do vetor enriquecido (%d) != entrada do modelo de "
                 "tempos (%d). O módulo features.py precisa casar com o treino "
-                "V3 do orientador." % (Xe.shape[0], n_in_tempos)
+                "V3 do orientador." % (Xe.shape[1], n_in_tempos)
             )
 
-        # 4) rede TEMPOS → [log(tb/tst), log(ts/tst), πmax]
-        z = self._zscore(Xe[None, :], self.meta_tempos)
-        yt = self._unzscore(self.m_tempos.predict(z, verbose=0), self.meta_tempos)[0]
-        tb = float(np.exp(yt[0]) * tst)
-        ts = float(np.exp(yt[1]) * tst)
-        pi_max = float(yt[2])
+        # 4) rede TEMPOS → [log(tb/tst), log(ts/tst), πmax]   (UMA chamada)
+        z = self._zscore(Xe, self.meta_tempos)
+        yt = self._unzscore(
+            self.m_tempos.predict(z, verbose=0, batch_size=batch_size), self.meta_tempos
+        )                                                        # [N,3]
+        tb = np.exp(yt[:, 0]) * tst
+        ts = np.exp(yt[:, 1]) * tst
+        pi_max = yt[:, 2]
 
-        # 5) monta entrada da rede FORMA = enriquecido + 3 tempos(log-ratios) + πmax
-        ft = np.array([
-            np.log(max(tb / tst, 1e-6)),
-            np.log(max(ts / tst, 1e-6)),
-            np.log(max(TF / tst, 1e-6)),
-        ])
-        Xf = np.concatenate([Xe, ft, [pi_max]])
+        # 5) entrada da rede FORMA = enriquecido + 3 tempos(log-ratios) + πmax
+        ft = np.stack([
+            np.log(np.maximum(tb / tst, 1e-6)),
+            np.log(np.maximum(ts / tst, 1e-6)),
+            np.log(np.maximum(TF / tst, 1e-6)),
+        ], axis=1)                                               # [N,3]
+        Xf = np.concatenate([Xe, ft, pi_max[:, None]], axis=1)
         n_in_forma = int(self.meta_forma["xmu"].shape[0])
-        if Xf.shape[0] != n_in_forma:
+        if Xf.shape[1] != n_in_forma:
             raise ValueError(
                 "Entrada da rede de forma (%d) != esperado (%d). Verificar "
-                "ordem tempos+πmax vs. treino V3." % (Xf.shape[0], n_in_forma)
+                "ordem tempos+πmax vs. treino V3." % (Xf.shape[1], n_in_forma)
             )
 
-        # 6) rede FORMA → 200 = carrier[M] + Tout[M]
-        zf = self._zscore(Xf[None, :], self.meta_forma)
-        yp = self._unzscore(self.m_forma.predict(zf, verbose=0), self.meta_forma)[0]
-        M = int(self.meta_forma.get("M", len(yp) // 2))
-        carrier = np.clip(yp[:M], 0.0, 1.0)     # y0(τ) normalizado
-        Tout = yp[M:2 * M]
-        forte = 1.0 - carrier                    # conservação de massa embutida
+        # 6) rede FORMA → 200 = carrier[M] + Tout[M]   (UMA chamada)
+        zf = self._zscore(Xf, self.meta_forma)
+        yp = self._unzscore(
+            self.m_forma.predict(zf, verbose=0, batch_size=batch_size), self.meta_forma
+        )                                                        # [N, 2M]
+        M = int(self.meta_forma.get("M", yp.shape[1] // 2))
+        carrier = np.clip(yp[:, :M], 0.0, 1.0)                   # y0(τ) normalizado
+        Tout = yp[:, M:2 * M]
+        forte = 1.0 - carrier                                    # conservação de massa
 
-        # 7) reconstrói eixo de tempo real [s]  (SLOT: grade τ — ver timegrid.py)
-        t_points = timegrid.build_time_axis(M, tb, ts, TF)
+        # severidade: mesmo índice determinístico que entra nos atributos
+        sev = features.severidade(X)                             # [N]
 
-        result: Dict[str, Any] = {
-            # escalares
-            "tbreak": tb, "tsat": ts, "TF": TF, "tst": tst, "pi_max": pi_max,
-            "tst_por_componente": tst_i.tolist(),
-            # curvas (comprimento M)
-            "t_points": t_points.tolist(),
-            "y_carrier_points": carrier.tolist(),
-            "y_forte_points": forte.tolist(),
-            "T_out_points": Tout.tolist(),
-            # meta útil
-            "M": M,
-            "avisos_faixa": warnings_list,
-        }
-        return result
+        # 7) reconstrói o eixo de tempo real [s] de cada linha
+        resultados: List[Dict[str, Any]] = []
+        for i in range(n):
+            t_points = timegrid.build_time_axis(M, float(tb[i]), float(ts[i]), float(TF[i]))
+            resultados.append({
+                # escalares
+                "tbreak": float(tb[i]), "tsat": float(ts[i]),
+                "TF": float(TF[i]), "tst": float(tst[i]),
+                "pi_max": float(pi_max[i]), "severidade": float(sev[i]),
+                "tst_por_componente": tst_i[i].tolist(),
+                # curvas (comprimento M)
+                "t_points": t_points.tolist(),
+                "y_carrier_points": carrier[i].tolist(),
+                "y_forte_points": forte[i].tolist(),
+                "T_out_points": Tout[i].tolist(),
+                # meta útil
+                "M": M,
+                "avisos_faixa": avisos[i],
+            })
+        return resultados
 
 
 _singleton: Optional[AdsorptionPredictor] = None
