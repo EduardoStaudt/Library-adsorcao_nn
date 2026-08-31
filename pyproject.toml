@@ -26,13 +26,14 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-# Inferencia real precisa do TensorFlow; separado para a lib poder ser
-# importada/instalada sem TF (ex.: so para usar contract/isotherm/features).
-inference = ["tensorflow>=2.15"]
+# Inferencia real precisa do ONNX Runtime (~30 MB; a normalizacao ja esta
+# embutida nos grafos, entao nao ha framework de treino aqui). Separado para a
+# lib poder ser importada sem ORT (ex.: so para usar contract/isotherm/features).
+inference = ["onnxruntime>=1.16"]
 export = ["pandas>=1.5", "openpyxl>=3.1"]
 plot = ["matplotlib>=3.6"]
-full = ["tensorflow>=2.15", "pandas>=1.5", "openpyxl>=3.1", "matplotlib>=3.6"]
-dev = ["pytest>=7.0"]
+full = ["onnxruntime>=1.16", "pandas>=1.5", "openpyxl>=3.1", "matplotlib>=3.6"]
+dev = ["pytest>=7.0", "onnxruntime>=1.16"]
 
 [project.urls]
 Homepage = "https://github.com/EduardoStaudt/NNAdsorption_Library"
@@ -43,5 +44,5 @@ where = ["."]
 include = ["nnadsorption*"]
 
 [tool.setuptools.package-data]
-# Inclui os artefatos (.keras/.npz) e o README da pasta no wheel, quando presentes.
-"nnadsorption.artifacts" = ["*.keras", "*.npz", "*.md"]
+# Inclui os grafos ONNX e o README da pasta no wheel.
+"nnadsorption.artifacts" = ["*.onnx", "*.md"]
