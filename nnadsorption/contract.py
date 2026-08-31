@@ -1,28 +1,24 @@
 # -*- coding: utf-8 -*-
-"""contract.py — Contrato de entrada da rede V3 (31 parâmetros, binário/1 leito).
+"""contract.py — Contrato de entrada da vertente v22 (31 parâmetros, binário/1 leito).
 
-Fonte única da ORDEM das 31 colunas cruas de entrada e das FAIXAS de validação.
-A rede foi treinada esperando o vetor X exatamente nesta ordem; qualquer front
-(Flutter, API, script) monta o dicionário e este módulo o converte no vetor certo.
+Fonte única da ORDEM das 31 colunas cruas e das FAIXAS de validação. A ordem,
+os nomes e as faixas abaixo são cópia fiel do `contrato_io_22.py` do orientador
+— é o mesmo contrato com que os `.onnx` foram treinados. Trocar a ordem aqui
+quebra a inferência silenciosamente (a rede recebe números plausíveis nas
+posições erradas e devolve uma curva errada sem erro nenhum).
 
-Estrutura das 31 entradas (ver Tabela 1 do artigo V3):
-  - 2 componentes × 9 params  = 18
-        [qm_ref, k2, B_ref, k4, n_ref, k6, kL, dH, Cpg]  (por componente)
+Estrutura das 31 entradas:
+  - 2 componentes × 9 params  = 18  [qm_ref, k2, B_ref, k4, n_ref, k6, kL, dH, Cpg]
   - leito/adsorvente          = 3   [eb, rho_b, Cps]
-  - operação/geometria        = 9   [vs, Tin, P, L, Dt, hw, lam, dp, Dm]
+  - operação/geometria        = 9   [vs, Tin, P, L, hw, lam, dp, Dm, Dt]
   - alimentação               = 1   [y0]   (y1 = 1 - y0)
 
-Diferença vs. versão antiga (28 params):
-  + Cpg por componente (antes fixo em ~30 J/mol·K)
-  + Dt (diâmetro interno da coluna) como variável de operação (antes fixo 0,037 m)
+ATENÇÃO: `Dt` é a ÚLTIMA global (índice 29), não a quinta. Uma versão anterior
+desta biblioteca supunha `vs, Tin, P, L, Dt, hw, lam, dp, Dm` — estava errado.
 
-O componente 0 é o carreador (menor B_ref); componente 1 é a frente que avança.
-Essa ordenação é feita pelo sampler no treino; na inferência assume-se que o
+O componente 0 é o carreador; o componente 1 é a frente que avança. Essa
+ordenação é feita pelo sampler no treino; na inferência assume-se que o
 usuário já entrega comp0 = carreador.
-
-IMPORTANTE: este contrato deve casar EXATAMENTE com o que o modelo V3 foi
-treinado. Confirmar contra o `contrato_io` do orientador quando os artefatos
-V3 chegarem. As faixas abaixo são as da Tabela 1 do artigo.
 """
 from __future__ import annotations
 
@@ -30,16 +26,16 @@ from typing import Any, Dict, List
 
 import numpy as np
 
-# --- dimensões estruturais ---
+# --- dimensões estruturais (contrato_io_22) ---
 NMAX = 2                                  # componentes
 NLAY = 1                                  # camadas de leito
 TREF = 298.0                              # K (referência das isotermas)
 
 PARAM_COMP_NAMES = ["qm_ref", "k2", "B_ref", "k4", "n_ref", "k6", "kL", "dH", "Cpg"]
-N_PARAM_COMP = len(PARAM_COMP_NAMES)      # 9 por componente
-PROP_LAYER_NAMES = ["eb", "rho_b", "Cps"]        # 3
-GLOB_NAMES = ["vs", "Tin", "P", "L", "Dt", "hw", "lam", "dp", "Dm"]   # 9
-FEED_NAMES = ["y0"]                                # 1 (y1 = 1 - y0)
+N_PARAM_COMP = len(PARAM_COMP_NAMES)      # 9 por (camada, componente)
+PROP_LAYER_NAMES = ["eb", "rho_b", "Cps"]                              # 3 por camada
+GLOB_NAMES = ["vs", "Tin", "P", "L", "hw", "lam", "dp", "Dm", "Dt"]    # 9
+FEED_NAMES = ["y0"]                                                    # 1 (y1 = 1 - y0)
 
 N_ISO = NLAY * NMAX * N_PARAM_COMP        # 18
 N_PROP = NLAY * len(PROP_LAYER_NAMES)     # 3
@@ -49,7 +45,11 @@ X_DIM = N_ISO + N_PROP + N_GLOB + N_FEED  # 31
 
 
 def x_column_names() -> List[str]:
-    """Nomes das 31 colunas cruas, na ordem exata do vetor X."""
+    """Nomes das 31 colunas cruas, na ordem exata do vetor X.
+
+    Como NLAY = 1, o prefixo de camada do contrato do orientador ('L0_') é
+    omitido: 'c0_qm_ref' aqui é 'L0_c0_qm_ref' lá. A ORDEM é a mesma.
+    """
     names: List[str] = []
     for c in range(NMAX):
         for p in PARAM_COMP_NAMES:
@@ -60,35 +60,69 @@ def x_column_names() -> List[str]:
     return names
 
 
-# Índices das colunas amostradas em escala log (precisam de log antes do z-score).
-# B_ref e kL de cada componente. dp e Dm globais também são log no artigo, mas
-# a lista abaixo replica o LOG_X_IDX do treino; o valor definitivo vem do meta.npz.
-def _log_x_idx() -> List[int]:
-    idx = []
-    for c in range(NMAX):
-        base = c * N_PARAM_COMP
-        idx.append(base + PARAM_COMP_NAMES.index("B_ref"))
-        idx.append(base + PARAM_COMP_NAMES.index("kL"))
-    # globais dp, Dm
-    g0 = N_ISO + N_PROP
-    idx.append(g0 + GLOB_NAMES.index("dp"))
-    idx.append(g0 + GLOB_NAMES.index("Dm"))
-    return sorted(idx)
+def contract_column_names() -> List[str]:
+    """Nomes das colunas na notação literal do `contrato_io_22.x_column_names()`."""
+    names: List[str] = []
+    for c in range(NLAY):
+        for i in range(NMAX):
+            for p in PARAM_COMP_NAMES:
+                names.append("L%d_c%d_%s" % (c, i, p))
+    for c in range(NLAY):
+        for p in PROP_LAYER_NAMES:
+            names.append("L%d_%s" % (c, p))
+    names += GLOB_NAMES
+    names += FEED_NAMES
+    return names
 
 
-LOG_X_IDX = _log_x_idx()
+def log_x_idx() -> List[int]:
+    """Índices de X amostrados em escala log (B_ref e kL de cada componente).
 
-# Faixas de treino (Tabela 1 do artigo V3), indexadas por tipo de parâmetro.
-# Usadas para validar entradas do usuário antes de rodar a rede.
+    Cópia de `contrato_io_22.log_x_idx()` — inclusive a ordem (todos os B_ref,
+    depois todos os kL), que é a que o treino usou.
+    """
+    bref, kl = [], []
+    for c in range(NLAY):
+        for i in range(NMAX):
+            base = (c * NMAX + i) * N_PARAM_COMP
+            bref.append(base + PARAM_COMP_NAMES.index("B_ref"))
+            kl.append(base + PARAM_COMP_NAMES.index("kL"))
+    return bref + kl
+
+
+LOG_X_IDX = log_x_idx()   # [2, 11, 6, 15]
+
+# Índices úteis (as globais começam em N_ISO + N_PROP = 21).
+I_DP = N_ISO + N_PROP + GLOB_NAMES.index("dp")   # 27
+I_DM = N_ISO + N_PROP + GLOB_NAMES.index("Dm")   # 28
+I_DT = N_ISO + N_PROP + GLOB_NAMES.index("Dt")   # 29
+I_Y0 = N_ISO + N_PROP + N_GLOB                   # 30
+
+# Faixas de treino por coluna física (contrato_io_22.X_RANGES). Usadas para
+# avisar quando a entrada sai do domínio em que a rede foi treinada.
 X_RANGES = {
-    "qm_ref": (1.0, 15.0), "k2": (-0.1, 0.0), "B_ref": (1e-4, 1.0),
-    "k4": (0.0, 3200.0), "n_ref": (0.5, 1.5), "k6": (-2200.0, 2200.0),
-    "kL": (0.01, 1.0), "dH": (5e3, 50e3), "Cpg": (25.0, 45.0),
-    "eb": (0.30, 0.50), "rho_b": (400.0, 900.0), "Cps": (800.0, 1200.0),
-    "vs": (0.001, 0.05), "Tin": (288.0, 323.0), "P": (1e5, 3e6),
-    "L": (0.3, 1.5), "Dt": (0.01, 0.06), "hw": (20.0, 100.0),
-    "lam": (0.1, 0.8), "dp": (0.5e-3, 5e-3), "Dm": (5e-6, 3e-5),
-    "y0": (0.20, 0.75),
+    "qm_ref": (1.0, 15.0),
+    "k2": (-0.1, 0.0),
+    "B_ref": (1e-4, 1.0),
+    "k4": (0.0, 3200.0),
+    "n_ref": (0.5, 1.5),
+    "k6": (-2200.0, 2200.0),
+    "kL": (0.01, 1.0),
+    "dH": (5e3, 50e3),
+    "Cpg": (25.0, 45.0),        # J/(mol.K), por componente
+    "eb": (0.30, 0.50),
+    "rho_b": (400.0, 900.0),
+    "Cps": (800.0, 1200.0),
+    "vs": (0.001, 0.05),
+    "Tin": (288.0, 323.0),
+    "P": (1e5, 3e6),
+    "L": (0.3, 1.5),
+    "hw": (20.0, 100.0),
+    "lam": (0.1, 0.8),
+    "dp": (0.5e-3, 5e-3),
+    "Dm": (5e-6, 3e-5),
+    "Dt": (0.01, 0.06),         # m; com L >= 0.3 garante L/Dt >= 5
+    "y0": (0.20, 0.75),         # faixa do sampler (não está em contrato_io_22)
 }
 
 
