@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
-"""predictor.py — Núcleo de inferência da cascata V3 (2 redes: tempos + forma).
+"""predictor.py — Núcleo de inferência da cascata v22 (2 redes: tempos + forma).
 
-Carrega os 2 modelos treinados + scalers e executa a predição de ponta a ponta:
+Carrega os 2 grafos ONNX e executa a predição de ponta a ponta:
 
     entrada (31 params) ─► enriquece (→47) ─► rede TEMPOS ─► tb, ts, πmax
                                     │                            │
@@ -17,13 +17,20 @@ A cascata inteira é vetorizada: `predict_batch` recebe N entradas e faz UMA
 chamada de cada rede (é onde o surrogate ganha do solver — mil curvas custam
 quase o mesmo que uma). `predict` é o caso N = 1 dessa mesma cascata.
 
-PRINCÍPIO CENTRAL (herdado da lib mono-gás): TUDO que é dimensão/escala é lido
-dos metadados (xmu/xsd/ymu/ysd, M, flags). Nada de shapes hardcoded. Quando o
-orientador treinar de novo (mais/menos features), basta trocar os artefatos.
+╔══════════════════════════════════════════════════════════════════════════╗
+║  A NORMALIZAÇÃO ESTÁ EMBUTIDA NOS GRAFOS.                                  ║
+║  Os .onnx recebem e devolvem números FÍSICOS. Não existe z-score aqui:     ║
+║  aplicar (x - xmu)/xsd antes de chamar o modelo dá resultado errado SEM    ║
+║  levantar erro nenhum. O `normalizadores.json` do orientador é só          ║
+║  documentação do treino — não entra na inferência.                         ║
+╚══════════════════════════════════════════════════════════════════════════╝
+
+A cadeia espelha `exemplo_inferencia.inferencia()` linha a linha; quando algo
+divergir, o exemplo é a verdade (ver tests/test_onnx_bate_exemplo.py).
 
 ARTEFATOS ESPERADOS em artifacts/ (ver artifacts/README.md):
-  modelo_tempos.keras   +  modelo_tempos_meta.npz
-  modelo_forma.keras    +  modelo_forma_meta.npz
+  modelo_tempos_v22.onnx   (entrada [N,47] → saída [N,3])
+  modelo_forma_v22.onnx    (entrada [N,51] → saída [N,200])
 """
 from __future__ import annotations
 
@@ -36,10 +43,8 @@ from . import contract, features, isotherm, timegrid
 
 ARTIFACTS_DIR = Path(__file__).resolve().parent / "artifacts"
 
-# Nomes-base dos artefatos (sem extensão). Ajustáveis se o orientador nomear
-# diferente — mas o ideal é padronizar nestes nomes ao dropar os arquivos.
-TEMPOS_BASE = "modelo_tempos"
-FORMA_BASE = "modelo_forma"
+TEMPOS_FILE = "modelo_tempos_v22.onnx"
+FORMA_FILE = "modelo_forma_v22.onnx"
 
 
 class AdsorptionPredictor:
@@ -59,54 +64,42 @@ class AdsorptionPredictor:
         self.artifacts_dir = Path(artifacts_dir) if artifacts_dir else ARTIFACTS_DIR
         self.validate_inputs = validate_inputs
         self._loaded = False
-        self.m_tempos = None
-        self.m_forma = None
-        self.meta_tempos: Dict[str, Any] = {}
-        self.meta_forma: Dict[str, Any] = {}
+        self.sess_tempos = None
+        self.sess_forma = None
 
     # ---- carga preguiçosa dos artefatos (só quando for prever) ----
     def _ensure_loaded(self) -> None:
         if self._loaded:
             return
-        from tensorflow import keras  # import tardio: lib carrega sem TF instalado
+        import onnxruntime as ort  # import tardio: a lib importa sem ORT instalado
 
-        def load(base):
-            kpath = self.artifacts_dir / (base + ".keras")
-            mpath = self.artifacts_dir / (base + "_meta.npz")
-            if not kpath.exists() or not mpath.exists():
+        def load(fname):
+            path = self.artifacts_dir / fname
+            if not path.exists():
                 raise FileNotFoundError(
-                    "Artefato ausente: %s(.keras/_meta.npz). "
-                    "Copie os modelos V3 do orientador para %s "
-                    "(ver artifacts/README.md)." % (base, self.artifacts_dir)
+                    "Artefato ausente: %s. Copie os modelos v22 do orientador "
+                    "para %s (ver artifacts/README.md)." % (fname, self.artifacts_dir)
                 )
-            model = keras.models.load_model(str(kpath), compile=False)
-            meta = {k: v for k, v in np.load(str(mpath)).items()}
-            return model, meta
+            return ort.InferenceSession(str(path), providers=["CPUExecutionProvider"])
 
-        self.m_tempos, self.meta_tempos = load(TEMPOS_BASE)
-        self.m_forma, self.meta_forma = load(FORMA_BASE)
+        self.sess_tempos = load(TEMPOS_FILE)
+        self.sess_forma = load(FORMA_FILE)
         self._loaded = True
 
-    # ---- helpers de normalização (lê escalas do meta) ----
+    # ---- execução de um grafo, opcionalmente em pedaços ----
     @staticmethod
-    def _apply_log(x: np.ndarray, log_idx) -> np.ndarray:
-        """Aplica log nas colunas amostradas em escala log. Aceita [31] ou [N,31]."""
-        out = x.copy()
-        if log_idx is not None:
-            idx = np.asarray(log_idx, int)
-            if out.ndim == 1:
-                out[idx] = np.log(np.maximum(out[idx], 1e-30))
-            else:
-                out[:, idx] = np.log(np.maximum(out[:, idx], 1e-30))
-        return out
+    def _run(sess, x: np.ndarray, batch_size: Optional[int] = None) -> np.ndarray:
+        """Roda a sessão ONNX sobre x [N, n_in]. Entrada e saída em float32.
 
-    @staticmethod
-    def _zscore(a: np.ndarray, meta: Dict[str, Any]) -> np.ndarray:
-        return (a - meta["xmu"]) / meta["xsd"]
-
-    @staticmethod
-    def _unzscore(a: np.ndarray, meta: Dict[str, Any]) -> np.ndarray:
-        return a * meta["ysd"] + meta["ymu"]
+        `batch_size` só existe para segurar o pico de memória em lotes enormes;
+        o padrão (None) é uma chamada só, que é o caminho rápido.
+        """
+        nome_in = sess.get_inputs()[0].name
+        if batch_size is None or batch_size >= x.shape[0]:
+            return sess.run(None, {nome_in: x})[0]
+        partes = [sess.run(None, {nome_in: x[i:i + batch_size]})[0]
+                  for i in range(0, x.shape[0], batch_size)]
+        return np.concatenate(partes, axis=0)
 
     # ---- API principal ----
     def predict(self, params: Dict[str, Any]) -> Dict[str, Any]:
@@ -118,7 +111,7 @@ class AdsorptionPredictor:
         """Prediz N entradas com UMA chamada de cada rede.
 
         É aqui que o surrogate ganha do solver: a rede é vetorizada, então
-        N linhas num `.predict()` custam quase o mesmo que uma. Rodar em laço
+        N linhas numa chamada custam quase o mesmo que uma. Rodar em laço
         jogaria fora exatamente essa vantagem.
 
         params_list : lista de dicionários no formato do contrato (31 chaves).
@@ -131,58 +124,48 @@ class AdsorptionPredictor:
         n = X.shape[0]
         avisos = contract.validate_batch(X) if self.validate_inputs else [[] for _ in range(n)]
 
-        # 2) tempo estequiométrico (âncora) — física, não aprendida
-        tst_i, TF = isotherm.stoichiometric_times_batch(X)       # [N,2], [N]
-        tst = TF / isotherm.TF_FACTOR                            # [N]
+        # 2) enriquecimento 31 → 47 sobre os valores CRUS, e SÓ DEPOIS o log
+        #    nas colunas amostradas em escala log. A ordem importa: as features
+        #    são combinações físicas, calculadas com os números físicos.
+        xl = features.X_enriquecido(X, logar=True)               # [N,47]
+        for j in list(contract.LOG_X_IDX):
+            xl[:, j] = np.log(np.maximum(xl[:, j], 1e-30))
+        xl = xl.astype(np.float32)
 
-        # 3) enriquecimento (31 → 31 + n_features); log nas colunas cruas certas
-        log_idx = self.meta_tempos.get("log_x_idx", contract.LOG_X_IDX)
-        Xe = features.enrich(self._apply_log(X, log_idx), logar=True)   # [N, n_enriq]
-
-        # confere dimensão contra o modelo (metadata-driven)
-        n_in_tempos = int(self.meta_tempos["xmu"].shape[0])
-        if Xe.shape[1] != n_in_tempos:
-            raise ValueError(
-                "Dimensão do vetor enriquecido (%d) != entrada do modelo de "
-                "tempos (%d). O módulo features.py precisa casar com o treino "
-                "V3 do orientador." % (Xe.shape[1], n_in_tempos)
-            )
+        # 3) âncora temporal (física, não aprendida)
+        tst_i, TF_fis = isotherm.stoichiometric_times_batch(X)   # [N,2], [N]
+        tst = TF_fis / isotherm.TF_FACTOR                        # [N]
 
         # 4) rede TEMPOS → [log(tb/tst), log(ts/tst), πmax]   (UMA chamada)
-        z = self._zscore(Xe, self.meta_tempos)
-        yt = self._unzscore(
-            self.m_tempos.predict(z, verbose=0, batch_size=batch_size), self.meta_tempos
-        )                                                        # [N,3]
-        tb = np.exp(yt[:, 0]) * tst
-        ts = np.exp(yt[:, 1]) * tst
-        pi_max = yt[:, 2]
+        yt = self._run(self.sess_tempos, xl, batch_size)         # [N,3]
+        # exp() em float64 (o exemplo faz em float32). Única divergência
+        # deliberada: rende tb/ts ~1e-8 relativo mais precisos, muito abaixo do
+        # erro do próprio grafo (3,8e-4 segundo meta_modelos.json).
+        tb = np.exp(yt[:, 0].astype(np.float64)) * tst
+        ts = np.exp(yt[:, 1].astype(np.float64)) * tst
+        pi_max = yt[:, 2].astype(np.float64)
+        TF = isotherm.TF_FACTOR * tst
 
-        # 5) entrada da rede FORMA = enriquecido + 3 tempos(log-ratios) + πmax
-        ft = np.stack([
-            np.log(np.maximum(tb / tst, 1e-6)),
-            np.log(np.maximum(ts / tst, 1e-6)),
-            np.log(np.maximum(TF / tst, 1e-6)),
-        ], axis=1)                                               # [N,3]
-        Xf = np.concatenate([Xe, ft, pi_max[:, None]], axis=1)
-        n_in_forma = int(self.meta_forma["xmu"].shape[0])
-        if Xf.shape[1] != n_in_forma:
-            raise ValueError(
-                "Entrada da rede de forma (%d) != esperado (%d). Verificar "
-                "ordem tempos+πmax vs. treino V3." % (Xf.shape[1], n_in_forma)
-            )
+        # 5) entrada da rede FORMA = 47 enriquecidas + [log(tb/tst), log(ts/tst),
+        #    log(2), πmax]. Os dois primeiros são a SAÍDA CRUA da rede de tempos,
+        #    não recalculados a partir de tb/ts — é assim no exemplo.
+        extra = np.stack([
+            yt[:, 0],
+            yt[:, 1],
+            np.full(n, np.log(2.0), dtype=yt.dtype),
+            yt[:, 2],
+        ], axis=1)
+        xf = np.concatenate([xl, extra], axis=1).astype(np.float32)   # [N,51]
 
         # 6) rede FORMA → 200 = carrier[M] + Tout[M]   (UMA chamada)
-        zf = self._zscore(Xf, self.meta_forma)
-        yp = self._unzscore(
-            self.m_forma.predict(zf, verbose=0, batch_size=batch_size), self.meta_forma
-        )                                                        # [N, 2M]
-        M = int(self.meta_forma.get("M", yp.shape[1] // 2))
-        carrier = np.clip(yp[:, :M], 0.0, 1.0)                   # y0(τ) normalizado
-        Tout = yp[:, M:2 * M]
+        yf = self._run(self.sess_forma, xf, batch_size)          # [N,2M]
+        M = yf.shape[1] // 2
+        carrier = np.clip(yf[:, :M].astype(np.float64), 0.0, 1.0)     # y0(τ)
+        Tout = yf[:, M:2 * M].astype(np.float64)
         forte = 1.0 - carrier                                    # conservação de massa
 
         # severidade: mesmo índice determinístico que entra nos atributos
-        sev = features.severidade(X)                             # [N]
+        sev = features.severidade_regime(X)                      # [N]
 
         # 7) reconstrói o eixo de tempo real [s] de cada linha
         resultados: List[Dict[str, Any]] = []
