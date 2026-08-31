@@ -97,6 +97,25 @@ entradas):
 resultados = pred.predict_batch([params_1, params_2, ...])
 ```
 
+Exportar e plotar (extras opcionais; o import de pandas/matplotlib é tardio,
+então nenhum dos dois é carregado por um `import nnadsorption`):
+
+```python
+from nnadsorption import exporters, plots
+
+exporters.to_csv(r, "saida.csv")           # escalares + tabela das curvas
+exporters.to_xlsx(r, "saida.xlsx")         # abas "Escalares" e "Curvas"
+exporters.batch_to_xlsx(resultados, "lote.xlsx")   # resumo + curvas do lote
+
+plots.plot_breakthrough(r)                 # y_forte e y_carrier vs t
+plots.plot_temperature(r)                  # T_out vs t
+plots.save_all_plots(r, out_dir="figs")    # grava os dois em PNG
+```
+
+As funções de gráfico aceitam `ax=` para compor figuras — nesse caso o estilo
+do eixo do chamador é respeitado (o tema escuro só é aplicado quando a função
+cria a própria figura).
+
 ## Artefatos do modelo
 
 Dois grafos ONNX em `nnadsorption/artifacts/` (ver `artifacts/README.md`):
@@ -131,7 +150,7 @@ os dois etapa por etapa.
 
 ## Status
 
-`contract`, `features`, `isotherm`, `timegrid` e `predictor` estão alinhados ao
-contrato v22 e batem com o exemplo do orientador. `exporters.py` e `plots.py`
-ainda esperam as chaves de uma versão antiga (`C_out_points`, `z_points`) e
-precisam ser reescritos para a saída atual — assim como `examples/basic_usage.py`.
+A biblioteca inteira está alinhada ao contrato v22 e bate com o exemplo do
+orientador (diferença relativa máxima 1,6e-07 — ver
+`tests/test_onnx_bate_exemplo.py`). `examples/basic_usage.py` roda a cascata de
+ponta a ponta e grava CSV, XLSX e os dois PNG.
