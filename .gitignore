@@ -32,3 +32,8 @@ figs/
 
 # artefatos do modelo (38 MB); ficam fora do historico, entram no wheel
 nnadsorption/artifacts/*.onnx
+
+# documentacao extraida dos comentarios do codigo; local, nao versionada
+doc.md
+
+reference/

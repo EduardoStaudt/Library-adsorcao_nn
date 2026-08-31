@@ -1,12 +1,4 @@
 # -*- coding: utf-8 -*-
-"""Testes do modo lote: matriz de entrada, validacao por linha e cascata.
-
-A cascata roda com duas sessoes ONNX de mentira (`_SessaoFake`) que devolvem
-zeros do tamanho certo. Isso testa a parte que e' nossa — montagem da matriz,
-formato da saida, uma chamada por rede, ordem preservada — sem depender dos
-artefatos. A comparacao contra os modelos reais esta em
-tests/test_onnx_bate_exemplo.py.
-"""
 import numpy as np
 import pytest
 
@@ -31,8 +23,6 @@ def entrada_base(**troca):
     return p
 
 
-# --- matriz de entrada ---
-
 def test_matriz_tem_uma_linha_por_experimento():
     X = contract.build_x_matrix([entrada_base(), entrada_base(y0=0.6)])
     assert X.shape == (2, contract.X_DIM)
@@ -49,8 +39,6 @@ def test_lote_vazio_e_erro():
         contract.build_x_matrix([])
 
 
-# --- validacao de faixa ---
-
 def test_fora_da_faixa_avisa_so_na_linha_errada():
     X = contract.build_x_matrix([entrada_base(), entrada_base(L=99.0)])
     avisos = contract.validate_batch(X)
@@ -63,8 +51,6 @@ def test_validate_de_uma_linha_concorda_com_o_lote():
     assert contract.validate(X[0]) == contract.validate_batch(X)[0]
 
 
-# --- fisica vetorizada ---
-
 def test_tst_em_lote_bate_com_o_de_uma_linha():
     entradas = [entrada_base(), entrada_base(L=1.2), entrada_base(vs=0.03)]
     X = contract.build_x_matrix(entradas)
@@ -75,11 +61,7 @@ def test_tst_em_lote_bate_com_o_de_uma_linha():
         assert TF_um == pytest.approx(TF_lote[i])
 
 
-# --- cascata com sessoes ONNX de mentira ---
-
 class _SessaoFake:
-    """Sessao ONNX que devolve zeros [N, n_saidas] e conta quantas vezes rodou."""
-
     def __init__(self, n_entradas, n_saidas):
         self.n_entradas = n_entradas
         self.n_saidas = n_saidas
@@ -129,7 +111,7 @@ def test_entrada_dos_grafos_e_float32():
 def test_batch_size_parte_o_lote_em_pedacos():
     pred = _predictor_fake()
     pred.predict_batch([entrada_base() for _ in range(10)], batch_size=4)
-    assert pred.sess_tempos.chamadas == 3   # 4 + 4 + 2
+    assert pred.sess_tempos.chamadas == 3
     assert pred.sess_forma.chamadas == 3
 
 
@@ -143,7 +125,6 @@ def test_saida_do_lote_tem_escalares_e_curvas():
     assert len(r["y_forte_points"]) == 100
     assert len(r["y_carrier_points"]) == 100
     assert len(r["T_out_points"]) == 100
-    # conservacao de massa: y_forte = 1 - y_carrier
     assert np.allclose(np.array(r["y_forte_points"]) + np.array(r["y_carrier_points"]), 1.0)
 
 
@@ -159,5 +140,4 @@ def test_ordem_do_lote_e_preservada():
     pred = _predictor_fake()
     entradas = [entrada_base(L=0.4), entrada_base(L=0.8), entrada_base(L=1.2)]
     resultados = pred.predict_batch(entradas)
-    # TF cresce com L (mais leito, mais tempo) — confere que nao embaralhou
     assert resultados[0]["TF"] < resultados[1]["TF"] < resultados[2]["TF"]

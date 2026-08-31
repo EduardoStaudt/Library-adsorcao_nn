@@ -1,43 +1,23 @@
 # -*- coding: utf-8 -*-
-"""plots.py — Gráficos da saída da cascata v22.
-
-Duas curvas interessam ao usuário: a de ruptura (frações molares na saída ao
-longo do tempo) e a de temperatura. Cada uma é uma função independente.
-
-Todas aceitam um `ax` opcional, para compor figuras:
-
-    fig, (a1, a2) = plt.subplots(2, 1, sharex=True)
-    plots.plot_breakthrough(r, ax=a1)
-    plots.plot_temperature(r, ax=a2)
-
-Quando `ax` é None a função cria a figura e aplica o tema escuro do mockup;
-quando o chamador passa o próprio `ax`, o estilo dele é respeitado — só as
-linhas são desenhadas.
-
-matplotlib é extra opcional (`pip install nnadsorption[plot]`), então o import
-é tardio: quem não plota não precisa dele instalado.
-"""
 
 from __future__ import annotations
 
 from typing import Any, Dict, List
 
-# Paleta inspirada no mockup HTML.
 _BG = "#0E1013"
 _PANEL = "#15181D"
-_FORTE = "#E6D23C"    # amarelo-limão (componente forte)
-_CARRIER = "#4FB7FF"  # azul (carreador)
-_T_LINE = "#FF6B6B"   # vermelho (temperatura)
-_MARCA = "#8A9099"    # cinza (linhas de tbreak/tsat)
+_FORTE = "#E6D23C"
+_CARRIER = "#4FB7FF"
+_T_LINE = "#FF6B6B"
+_MARCA = "#8A9099"
 _GRID = "#2A2E35"
 _TEXT = "#E8EAED"
 
 
 def _plt():
-    """Import tardio do matplotlib, com mensagem útil se faltar."""
     try:
         import matplotlib
-        matplotlib.use("Agg")  # backend sem janela (servidor/headless)
+        matplotlib.use("Agg")
         import matplotlib.pyplot as plt
     except ImportError as e:  # pragma: no cover - depende do ambiente
         raise ImportError(
@@ -56,8 +36,6 @@ def _exige_chaves(result: Dict[str, Any], chaves, onde: str) -> None:
 
 
 def _prepara(ax, titulo: str, xlabel: str, ylabel: str):
-    """Devolve (fig, ax, proprio). `proprio` = a figura é nossa, então o tema
-    escuro pode ser aplicado sem atropelar o estilo de quem chamou."""
     plt = _plt()
     proprio = ax is None
     if proprio:
@@ -80,11 +58,6 @@ def _prepara(ax, titulo: str, xlabel: str, ylabel: str):
 
 
 def _marca_tempos(ax, result: Dict[str, Any]) -> None:
-    """Linhas verticais em tbreak e tsat, quando o resultado os traz.
-
-    Sempre cinza: são anotação, não dado, e o cinza lê bem nos dois temas (com
-    a cor do ciclo elas colidiriam com a primeira curva).
-    """
     for chave, rotulo, traco in (("tbreak", "$t_b$", ":"), ("tsat", "$t_s$", "-.")):
         if result.get(chave) is None:
             continue
@@ -92,16 +65,7 @@ def _marca_tempos(ax, result: Dict[str, Any]) -> None:
                    linewidth=1.2, alpha=0.8, label=rotulo)
 
 
-# ---------------------------------------------------------------------- #
-# 1. Curva de ruptura (breakthrough)
-# ---------------------------------------------------------------------- #
 def plot_breakthrough(result: Dict[str, Any], ax=None, show_carrier: bool = True):
-    """Curva de ruptura: frações molares na saída ao longo do tempo.
-
-    Traça `y_forte_points` (sólida) e, se `show_carrier`, `y_carrier_points`
-    (tracejada). Marca `tbreak` e `tsat` com linhas verticais.
-    Retorna a figura.
-    """
     _exige_chaves(result, ["t_points", "y_forte_points"], "as curvas")
     if show_carrier:
         _exige_chaves(result, ["y_carrier_points"], "a curva do carreador")
@@ -127,11 +91,7 @@ def plot_breakthrough(result: Dict[str, Any], ax=None, show_carrier: bool = True
     return fig
 
 
-# ---------------------------------------------------------------------- #
-# 2. Temperatura de saída
-# ---------------------------------------------------------------------- #
 def plot_temperature(result: Dict[str, Any], ax=None):
-    """Temperatura de saída ao longo do tempo. Retorna a figura."""
     _exige_chaves(result, ["t_points", "T_out_points"], "as curvas")
 
     fig, ax, proprio = _prepara(
@@ -145,9 +105,6 @@ def plot_temperature(result: Dict[str, Any], ax=None):
     return fig
 
 
-# ---------------------------------------------------------------------- #
-# Registro dos gráficos — adicionar um terceiro é só escrever a função.
-# ---------------------------------------------------------------------- #
 ALL_PLOTS = {
     "breakthrough": plot_breakthrough,
     "temperature": plot_temperature,
@@ -156,7 +113,6 @@ ALL_PLOTS = {
 
 def save_all_plots(result: Dict[str, Any], out_dir: str = ".",
                    prefix: str = "plot") -> List[str]:
-    """Gera e salva todos os gráficos em PNG. Retorna os caminhos."""
     from pathlib import Path
 
     plt = _plt()

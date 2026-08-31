@@ -1,17 +1,4 @@
 # -*- coding: utf-8 -*-
-"""timegrid.py — Malha τ e reconstrução do eixo de tempo real.
-
-A rede de forma devolve M=100 pontos numa malha normalizada τ ∈ [0,1] (fração
-de TF). Os pontos NÃO são igualmente espaçados: a malha é a mesma que o
-gravador do treino usou, concentrada na zona de transferência de massa.
-
-Regra (`grid_tau`, cópia literal de `exemplo_inferencia.py`):
-  - 10% dos pontos até tb/TF - 0,05  (platô pré-ruptura)
-  - 70% na zona densa, até ts/TF     (frente de transferência)
-  - 20% até 1                        (platô pós-saturação)
-
-O tempo real é `tau * TF`, com TF = 2·tst.
-"""
 from __future__ import annotations
 
 import numpy as np
@@ -19,7 +6,6 @@ import numpy as np
 
 def grid_tau(tb_f, ts_f, M: int = 100, frac_densa: float = 0.70,
              margem: float = 0.05) -> np.ndarray:
-    """Malha tau em [0,1]: 10% ate tb_f-margem, 70% na zona densa, 20% depois."""
     t0 = max(0.0, tb_f - margem)
     t1 = min(max(ts_f if np.isfinite(ts_f) else 1.0, t0 + 1e-3), 1.0)
     n_densa = int(round(frac_densa * M))
@@ -36,11 +22,6 @@ def grid_tau(tb_f, ts_f, M: int = 100, frac_densa: float = 0.70,
 
 
 def build_time_axis(M: int, tb: float, ts: float, TF: float) -> np.ndarray:
-    """Vetor de tempos reais [s], comprimento M, para os pontos da rede.
-
-    É `grid_tau(tb/TF, ts/TF) * TF` — a malha em frações de TF, esticada para
-    segundos.
-    """
     if TF <= 0:
         return np.zeros(M)
     return grid_tau(tb / TF, ts / TF, M=M) * TF

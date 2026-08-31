@@ -1,12 +1,4 @@
 # -*- coding: utf-8 -*-
-"""Compara a biblioteca contra `reference/exemplo_inferencia.py`, a referencia
-canonica do orientador.
-
-O exemplo e' a verdade: se estes testes falharem, e' a lib que esta' errada.
-Cada etapa da cascata e' comparada isoladamente (contrato, enriquecimento, tst,
-malha tau) alem do resultado final, para que uma falha aponte ONDE divergiu em
-vez de so' dizer "as curvas nao batem".
-"""
 import importlib.util
 import sys
 from pathlib import Path
@@ -24,7 +16,6 @@ TOL = 1e-4
 
 
 def _carrega_referencia():
-    """Importa exemplo_inferencia.py da pasta reference/ (com seus vizinhos)."""
     if str(REFERENCE_DIR) not in sys.path:
         sys.path.insert(0, str(REFERENCE_DIR))
     spec = importlib.util.spec_from_file_location(
@@ -37,7 +28,7 @@ def _carrega_referencia():
 
 ort = pytest.importorskip("onnxruntime")
 EX = _carrega_referencia()
-import contrato_io_22 as CIO  # noqa: E402  (vem do sys.path de reference/)
+import contrato_io_22 as CIO  # noqa: E402
 import features_22 as F22  # noqa: E402
 
 MODELOS_PRESENTES = (ARTIFACTS_DIR / "modelo_tempos_v22.onnx").exists() and \
@@ -46,8 +37,6 @@ precisa_modelos = pytest.mark.skipif(
     not MODELOS_PRESENTES, reason="artefatos .onnx v22 ausentes em nnadsorption/artifacts/"
 )
 
-
-# --- casos de teste: entradas dentro do dominio de treino ---
 
 def entrada_base(**troca):
     p = {}
@@ -67,7 +56,6 @@ def entrada_base(**troca):
 
 
 def _amostra_aleatoria(rng):
-    """Sorteia uma entrada uniforme dentro das faixas do contrato."""
     p = {}
     for c in range(2):
         for nome in contract.PARAM_COMP_NAMES:
@@ -85,8 +73,6 @@ CASOS = [entrada_base(), entrada_base(L=1.2, vs=0.03, y0=0.3),
 _rng = np.random.default_rng(0)
 CASOS += [_amostra_aleatoria(_rng) for _ in range(12)]
 
-
-# --- 1. contrato: mesma ordem de colunas ---
 
 def test_ordem_das_colunas_bate_com_o_contrato_do_orientador():
     nossos = contract.contract_column_names()
@@ -106,8 +92,6 @@ def test_faixas_batem_com_o_contrato_do_orientador():
         assert contract.X_RANGES[nome] == faixa
 
 
-# --- 2. enriquecimento: 31 -> 47, campo a campo ---
-
 def test_features_batem_bit_a_bit_com_features_22():
     X = contract.build_x_matrix(CASOS)
     assert features.N_FEAT == F22.N_FEAT == 16
@@ -121,8 +105,6 @@ def test_severidade_bate_com_a_do_orientador():
     X = contract.build_x_matrix(CASOS)
     np.testing.assert_array_equal(features.severidade_regime(X), F22.severidade_regime(X))
 
-
-# --- 3. tst: formula fechada ---
 
 def test_tst_bate_com_tst_ancora_do_exemplo():
     for params in CASOS:
@@ -140,8 +122,6 @@ def test_tst_do_predictor_e_o_mesmo_tst_ancora():
         assert tst[i] == pytest.approx(EX.tst_ancora(contract.build_x_vector(params)))
 
 
-# --- 4. malha tau ---
-
 def test_grid_tau_bate_com_a_do_exemplo():
     for tb_f, ts_f in [(0.2, 0.6), (0.0, 1.0), (0.5, 0.51), (0.9, 1.5), (0.03, 0.04)]:
         np.testing.assert_array_equal(timegrid.grid_tau(tb_f, ts_f), EX.grid_tau(tb_f, ts_f))
@@ -153,8 +133,6 @@ def test_build_time_axis_e_tau_vezes_TF():
         timegrid.build_time_axis(100, tb, ts, TF), EX.grid_tau(tb / TF, ts / TF) * TF
     )
 
-
-# --- 5. cascata completa ---
 
 @precisa_modelos
 def test_cascata_completa_bate_com_o_exemplo():
@@ -205,9 +183,6 @@ def test_predict_de_um_bate_com_o_lote():
 
 @precisa_modelos
 def test_nao_ha_z_score_na_cascata():
-    """Se alguem reintroduzir a normalizacao, a saida deixa de bater com o
-    exemplo — mas este teste falha mais cedo e diz por que: os grafos recebem
-    numeros fisicos, entao x47 precisa ter a MESMA escala do X cru."""
     X = contract.build_x_matrix([entrada_base()])
     x47 = features.X_enriquecido(X, logar=True)
     j_P = contract.x_column_names().index("P")

@@ -1,10 +1,4 @@
 # -*- coding: utf-8 -*-
-"""Testes de exporters.py e plots.py sobre um resultado sintetico.
-
-Nao precisam dos artefatos .onnx: o que esta' em teste e' a traducao do dict de
-saida para arquivo/figura, nao a rede. O resultado sintetico tem exatamente as
-chaves que o predictor produz.
-"""
 import numpy as np
 import pytest
 
@@ -14,7 +8,6 @@ pd = pytest.importorskip("pandas")
 
 
 def resultado_sintetico(M=100):
-    """Mesmas chaves de AdsorptionPredictor.predict(), com numeros de mentira."""
     t = np.linspace(0.0, 600.0, M)
     y_forte = np.clip((t - 200.0) / 200.0, 0.0, 1.0) * 0.5
     return {
@@ -30,8 +23,6 @@ def resultado_sintetico(M=100):
     }
 
 
-# --- CSV de uma predicao ---
-
 def test_csv_tem_as_duas_secoes(tmp_path):
     r = resultado_sintetico()
     destino = tmp_path / "saida.csv"
@@ -41,7 +32,6 @@ def test_csv_tem_as_duas_secoes(tmp_path):
     linhas = destino.read_text(encoding="utf-8").splitlines()
     assert linhas[0] == "grandeza,valor,unidade"
     assert linhas[1].startswith("tbreak,200.0")
-    # linha em branco separa as secoes, e a tabela de curvas vem depois
     vazia = linhas.index("")
     assert linhas[vazia + 1] == "t,y_forte,y_carrier,T_out"
     assert len(linhas) - (vazia + 2) == r["M"]
@@ -60,8 +50,6 @@ def test_curvas_do_csv_relem_com_pandas(tmp_path):
     np.testing.assert_allclose(curvas["T_out"], r["T_out_points"])
 
 
-# --- XLSX de uma predicao ---
-
 def test_xlsx_tem_as_abas_escalares_e_curvas(tmp_path):
     pytest.importorskip("openpyxl")
     r = resultado_sintetico()
@@ -75,8 +63,6 @@ def test_xlsx_tem_as_abas_escalares_e_curvas(tmp_path):
     assert list(abas["Curvas"].columns) == ["t", "y_forte", "y_carrier", "T_out"]
     assert len(abas["Curvas"]) == r["M"]
 
-
-# --- lote ---
 
 def test_lote_csv_tem_uma_linha_de_resumo_por_experimento(tmp_path):
     lote = [resultado_sintetico(), resultado_sintetico()]
@@ -111,8 +97,6 @@ def test_lote_vazio_e_erro(tmp_path):
         exporters.batch_to_csv([], str(tmp_path / "x.csv"))
 
 
-# --- erros claros ---
-
 def test_chave_faltando_diz_qual_e(tmp_path):
     r = resultado_sintetico()
     del r["tsat"]
@@ -127,11 +111,7 @@ def test_curvas_de_tamanhos_diferentes_sao_erro(tmp_path):
         exporters.to_csv(r, str(tmp_path / "x.csv"))
 
 
-# --- plots ---
-
 class TestPlots:
-    """Os graficos so' precisam gerar sem erro e conter as linhas certas."""
-
     @pytest.fixture(autouse=True)
     def _matplotlib(self):
         pytest.importorskip("matplotlib")
@@ -141,7 +121,6 @@ class TestPlots:
         r = resultado_sintetico()
         fig = plots.plot_breakthrough(r)
         ax = fig.axes[0]
-        # 2 curvas + 2 verticais (tbreak, tsat)
         assert len(ax.lines) == 4
         np.testing.assert_allclose(ax.lines[0].get_ydata(), r["y_forte_points"])
         np.testing.assert_allclose(ax.lines[1].get_ydata(), r["y_carrier_points"])
@@ -150,7 +129,7 @@ class TestPlots:
     def test_breakthrough_sem_carreador(self):
         from nnadsorption import plots
         fig = plots.plot_breakthrough(resultado_sintetico(), show_carrier=False)
-        assert len(fig.axes[0].lines) == 3   # forte + 2 verticais
+        assert len(fig.axes[0].lines) == 3
 
     def test_temperature_traca_T_out(self):
         from nnadsorption import plots

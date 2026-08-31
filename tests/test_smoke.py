@@ -1,10 +1,4 @@
 # -*- coding: utf-8 -*-
-"""Fumaca: a lib importa, o contrato fecha e uma predicao real sai sensata.
-
-Nao compara contra a referencia (isso e' test_onnx_bate_exemplo.py); so' confere
-que a cascata roda de ponta a ponta com os artefatos de verdade e devolve numeros
-fisicamente plausiveis.
-"""
 from pathlib import Path
 
 import numpy as np
@@ -36,8 +30,6 @@ def entrada_base(**troca):
     return p
 
 
-# --- contrato e enriquecimento ---
-
 def test_contrato_tem_31_colunas_com_nomes_unicos():
     nomes = contract.x_column_names()
     assert len(nomes) == contract.X_DIM == 31
@@ -54,7 +46,6 @@ def test_enriquecimento_leva_31_a_47():
     Xe = features.X_enriquecido(X)
     assert Xe.shape == (2, 47)
     assert np.isfinite(Xe).all()
-    # as 31 primeiras colunas continuam sendo os valores fisicos crus
     np.testing.assert_allclose(Xe[:, :31], X)
 
 
@@ -64,8 +55,6 @@ def test_severidade_fica_em_0_1():
     assert ((s >= 0.0) & (s <= 1.0)).all()
 
 
-# --- fisica ---
-
 def test_tst_cresce_com_o_comprimento_do_leito():
     _, TF_curto = isotherm.stoichiometric_times(entrada_base(L=0.4))
     _, TF_longo = isotherm.stoichiometric_times(entrada_base(L=1.2))
@@ -73,7 +62,6 @@ def test_tst_cresce_com_o_comprimento_do_leito():
 
 
 def test_TF_e_capado_em_3600_s():
-    # leito longo + velocidade minima + muita capacidade estoura o horizonte
     _, TF = isotherm.stoichiometric_times(
         entrada_base(L=1.5, vs=0.001, c0_qm_ref=15.0, c1_qm_ref=15.0)
     )
@@ -87,11 +75,9 @@ def test_malha_tau_e_monotona_e_cobre_0_a_1():
     assert tau[0] == pytest.approx(0.0) and tau[-1] == pytest.approx(1.0)
 
 
-# --- cascata com os modelos reais ---
-
 @pytest.mark.skipif(not MODELOS_PRESENTES, reason="artefatos .onnx v22 ausentes")
 def test_predicao_real_sai_fisicamente_plausivel():
-    params = entrada_base(y0=0.3)          # y0 = carreador; forte alimenta a 0,7
+    params = entrada_base(y0=0.3)
     r = AdsorptionPredictor().predict(params)
 
     t = np.asarray(r["t_points"])
@@ -102,10 +88,8 @@ def test_predicao_real_sai_fisicamente_plausivel():
     assert r["TF"] == pytest.approx(2 * r["tst"])
     assert (np.diff(t) >= 0).all() and t[-1] == pytest.approx(r["TF"])
     assert ((y_forte >= 0) & (y_forte <= 1)).all()
-    # ruptura: sai limpo antes de tb e, saturado, volta a composicao da alimentacao
     assert y_forte[0] < 0.05
     assert y_forte[-1] == pytest.approx(1.0 - params["y0"], abs=0.05)
-    # exotermica: a saida esquenta acima da alimentacao, mas sem absurdo
     assert T.max() >= params["Tin"] - 1.0
     assert 250.0 < T.min() and T.max() < 500.0
     assert r["avisos_faixa"] == []
