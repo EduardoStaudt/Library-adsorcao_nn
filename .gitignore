@@ -36,4 +36,5 @@ nnadsorption/artifacts/*.onnx
 # documentacao extraida dos comentarios do codigo; local, nao versionada
 doc.md
 
+# material do orientador; fica local, nao vai para o GitHub
 reference/

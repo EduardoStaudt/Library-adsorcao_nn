@@ -27,6 +27,13 @@ def _carrega_referencia():
 
 
 ort = pytest.importorskip("onnxruntime")
+if not (REFERENCE_DIR / "exemplo_inferencia.py").exists():
+    pytest.skip(
+        "reference/ ausente: a pasta nao e versionada (ver .gitignore). "
+        "Copie os arquivos do orientador para %s para rodar a comparacao "
+        "contra a referencia canonica." % REFERENCE_DIR,
+        allow_module_level=True,
+    )
 EX = _carrega_referencia()
 import contrato_io_22 as CIO  # noqa: E402
 import features_22 as F22  # noqa: E402

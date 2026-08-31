@@ -148,6 +148,10 @@ isso por dentro. O `reference/normalizadores.json` é documentação do treino.
 exemplo, **o exemplo é a verdade**; `tests/test_onnx_bate_exemplo.py` compara
 os dois etapa por etapa.
 
+A pasta **não é versionada** (está no `.gitignore`), assim como os `.onnx`.
+Sem ela o `pytest` roda normalmente — só o módulo de comparação contra a
+referência é pulado, com a mensagem dizendo o que copiar e para onde.
+
 ## Status
 
 A biblioteca inteira está alinhada ao contrato v22 e bate com o exemplo do
